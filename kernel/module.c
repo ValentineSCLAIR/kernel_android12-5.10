@@ -3862,6 +3862,14 @@ static int add_unformed_module(struct module *mod)
 	struct module *old;
 
 	mod->state = MODULE_STATE_UNFORMED;
+#if IS_BUILTIN(CONFIG_ZSMALLOC)
+	if (!strcmp(mod->name, "zsmalloc"))
+		return -EEXIST;
+#endif
+#if IS_BUILTIN(CONFIG_ZRAM)
+	if (!strcmp(mod->name, "zram"))
+		return -EEXIST;
+#endif
 
 	mutex_lock(&module_mutex);
 	old = find_module_all(mod->name, strlen(mod->name), true);

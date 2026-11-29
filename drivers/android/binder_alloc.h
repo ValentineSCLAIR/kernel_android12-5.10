@@ -10,6 +10,7 @@
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/spinlock.h>
+#include <linux/mutex.h>
 #include <linux/vmalloc.h>
 #include <linux/slab.h>
 #include <linux/list_lru.h>
@@ -54,7 +55,11 @@ struct binder_buffer {
 	size_t data_size;
 	size_t offsets_size;
 	size_t extra_buffers_size;
+#ifdef __GENKSYMS__
+	void __user *user_data;
+#else
 	unsigned long user_data;
+#endif
 	int pid;
 };
 
@@ -98,10 +103,21 @@ struct binder_lru_page {
  * struct binder_buffer objects used to track the user buffers
  */
 struct binder_alloc {
-	spinlock_t lock;
+#ifdef __GENKSYMS__
+	struct mutex mutex;
+#else
+	union {
+		spinlock_t lock;
+		struct mutex __kmi_pad_mutex;
+	};
+#endif
 	struct vm_area_struct *vma;
 	struct mm_struct *vma_vm_mm;
+#ifdef __GENKSYMS__
+	void __user *buffer;
+#else
 	unsigned long buffer;
+#endif
 	struct list_head buffers;
 	struct rb_root free_buffers;
 	struct rb_root allocated_buffers;

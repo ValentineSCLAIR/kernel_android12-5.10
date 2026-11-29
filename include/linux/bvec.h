@@ -7,7 +7,9 @@
 #ifndef __LINUX_BVEC_ITER_H
 #define __LINUX_BVEC_ITER_H
 
+#ifndef __GENKSYMS__
 #include <linux/highmem.h>
+#endif
 #include <linux/bug.h>
 #include <linux/errno.h>
 #include <linux/limits.h>

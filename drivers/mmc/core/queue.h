@@ -71,7 +71,9 @@ struct mmc_queue_req {
 	void			*drv_op_data;
 	unsigned int		ioc_count;
 	int			retries;
+#ifndef __GENKSYMS__
 	u32			flags;
+#endif
 };
 
 struct mmc_queue {

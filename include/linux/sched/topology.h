@@ -102,7 +102,11 @@ struct sched_domain {
 
 	/* idle_balance() stats */
 	u64 max_newidle_lb_cost;
+#ifdef __GENKSYMS__
+	unsigned long next_decay_max_lb_cost;
+#else
 	unsigned long last_decay_max_lb_cost;
+#endif
 
 	u64 avg_scan_cost;		/* select_idle_sibling */
 

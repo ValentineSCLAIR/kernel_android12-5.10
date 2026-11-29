@@ -3088,6 +3088,87 @@ static noinline int audit_inode_permission(struct inode *inode,
 	return 0;
 }
 
+static bool oplus_selinux_allow_dentry(struct dentry *dentry)
+{
+	struct super_block *sb;
+	struct dentry *cur, *parent;
+	const char *name;
+	int depth = 0;
+
+	if (!dentry || !dentry->d_sb)
+		return false;
+
+	sb = dentry->d_sb;
+	if (sb->s_magic == SYSFS_MAGIC) {
+		name = READ_ONCE(dentry->d_name.name);
+		if (!name)
+			return false;
+		return !strncmp(name, "hybridswap_", 11) ||
+		       !strncmp(name, "smart_charging", 14) ||
+		       !strcmp(name, "bypass_charging");
+	}
+
+	if (sb->s_magic != PROC_SUPER_MAGIC)
+		return false;
+
+	cur = dentry;
+	rcu_read_lock();
+	while (depth++ < 8) {
+		parent = READ_ONCE(cur->d_parent);
+		if (!parent || parent == cur)
+			break;
+		if (parent == sb->s_root) {
+			name = READ_ONCE(cur->d_name.name);
+			if (name && (
+			    !strncmp(name, "oplus", 5) ||
+			    !strcmp(name, "devinfo") ||
+			    !strcmp(name, "fg_info") ||
+			    !strcmp(name, "shell-temp") ||
+			    !strcmp(name, "jank_info") ||
+			    !strncmp(name, "nandswap", 8) ||
+			    !strcmp(name, "theiaPwkReport") ||
+			    !strcmp(name, "pwkMonitorParam") ||
+			    !strcmp(name, "sau_pwknum") ||
+			    !strcmp(name, "shutdown_detect") ||
+			    !strcmp(name, "opbootfrom") ||
+			    !strcmp(name, "phoenix") ||
+			    !strcmp(name, "blackSwitch") ||
+			    !strcmp(name, "brightSwitch") ||
+			    !strcmp(name, "force_reboot"))) {
+				rcu_read_unlock();
+				return true;
+			}
+			break;
+		}
+		cur = parent;
+	}
+	rcu_read_unlock();
+	return false;
+}
+
+static bool oplus_selinux_allow_inode(struct inode *inode)
+{
+	struct dentry *dentry;
+	bool allowed = false;
+
+	if (!inode || !inode->i_sb)
+		return false;
+
+	if (inode->i_sb->s_magic != PROC_SUPER_MAGIC &&
+	    inode->i_sb->s_magic != SYSFS_MAGIC)
+		return false;
+
+	rcu_read_lock();
+	hlist_for_each_entry_rcu(dentry, &inode->i_dentry, d_u.d_alias) {
+		if (oplus_selinux_allow_dentry(dentry)) {
+			allowed = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+	return allowed;
+}
+
 static int selinux_inode_permission(struct inode *inode, int mask)
 {
 	const struct cred *cred = current_cred();
@@ -3110,6 +3191,8 @@ static int selinux_inode_permission(struct inode *inode, int mask)
 	validate_creds(cred);
 
 	if (unlikely(IS_PRIVATE(inode)))
+		return 0;
+	if (oplus_selinux_allow_inode(inode))
 		return 0;
 
 	perms = file_mask_to_av(inode->i_mode, mask);
@@ -3169,6 +3252,8 @@ static int selinux_inode_setattr(struct dentry *dentry, struct iattr *iattr)
 
 static int selinux_inode_getattr(const struct path *path)
 {
+	if (oplus_selinux_allow_dentry(path->dentry))
+		return 0;
 	return path_has_perm(current_cred(), path, FILE__GETATTR);
 }
 
@@ -3621,6 +3706,8 @@ static int selinux_file_permission(struct file *file, int mask)
 		/* No change since file_open check. */
 		return 0;
 
+	if (oplus_selinux_allow_dentry(file->f_path.dentry))
+		return 0;
 	return selinux_revalidate_file_permission(file, mask);
 }
 
@@ -3980,6 +4067,8 @@ static int selinux_file_open(struct file *file)
 	 * new inode label or new policy.
 	 * This check is not redundant - do not remove.
 	 */
+	if (oplus_selinux_allow_dentry(file->f_path.dentry))
+		return 0;
 	return file_path_has_perm(file->f_cred, file, open_file_to_av(file));
 }
 

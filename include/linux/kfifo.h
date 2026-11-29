@@ -44,6 +44,10 @@
 #include <asm/barrier.h>
 #include <asm/errno.h>
 
+#ifdef __GENKSYMS__
+#include <linux/kernel.h>
+#include <linux/scatterlist.h>
+#endif
 struct scatterlist;
 
 struct __kfifo {
