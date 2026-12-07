@@ -132,6 +132,50 @@ jobs:
           grep -n -A4 'config NTSYNC' drivers/misc/Kconfig
           grep -n 'ntsync' drivers/misc/Makefile
 
+      - name: Verify patch cleanliness and kABI slots
+        run: |
+          set -euo pipefail
+          rejected=$(find . -name '*.rej' -print)
+          if [ -n "$rejected" ]; then
+            echo "ERROR: rejected patch hunks found:"
+            echo "$rejected"
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          expected = {
+              "include/linux/sched.h": (
+                  "task_struct",
+                  (
+                      "ANDROID_KABI_USE(6, struct sysv_sem sysvsem);",
+                      "_ANDROID_KABI_REPLACE(ANDROID_KABI_RESERVE(7); "
+                      "ANDROID_KABI_RESERVE(8), struct sysv_shm sysvshm);",
+                  ),
+              ),
+              "include/linux/sched/user.h": (
+                  "user_struct",
+                  (
+                      "ANDROID_KABI_USE(1, unsigned long mq_bytes);",
+                      "ANDROID_KABI_RESERVE(2);",
+                  ),
+              ),
+          }
+
+          for path, (name, markers) in expected.items():
+              text = Path(path).read_text()
+              missing = [marker for marker in markers if marker not in text]
+              if missing:
+                  raise SystemExit(f"{name}: missing kABI markers {missing}")
+              slots = [int(slot) for slot in re.findall(r"ANDROID_KABI_USE\((\d+),", text)]
+              duplicates = sorted({slot for slot in slots if slots.count(slot) > 1})
+              if duplicates:
+                  raise SystemExit(f"{name}: duplicate ANDROID_KABI_USE slots {duplicates}")
+          print("patch cleanliness and kABI slot checks passed")
+          PY
+
       - name: Commit ephemeral integration
         run: |
           set -euo pipefail
@@ -172,6 +216,8 @@ jobs:
             CONFIG_SND_USB_AUDIO
             CONFIG_USB_MON
             CONFIG_WIREGUARD
+            CONFIG_USER_NS
+            CONFIG_IP_SET
           "
           for sym in $required; do
             grep -q "^${sym}=y$" out/.config || {
@@ -181,7 +227,6 @@ jobs:
           done
 
           unset_symbols="
-            CONFIG_USER_NS
             CONFIG_CFS_BANDWIDTH
             CONFIG_CGROUP_PIDS
             CONFIG_DEVTMPFS_MOUNT
