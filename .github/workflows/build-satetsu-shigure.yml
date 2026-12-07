@@ -1,0 +1,316 @@
+name: Build Satetsu-Shigure
+
+on:
+  push:
+    branches:
+      - satetsu-shigure
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build 5.10.275 X6882
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/local/.ghcup
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex git libssl-dev \
+            libelf-dev patch python3 python3-lxml python3-rich unzip zip zstd
+          python3 -c 'import lxml, rich; print("python KMI dependencies OK")'
+
+      - name: Install AOSP clang r416183b
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fsSL \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/clang"
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: Integrate KernelSU-Next next-susfs
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/KernelSU-Next"
+          git clone --depth=1 --branch next-susfs \
+            https://github.com/pershoot/KernelSU-Next.git \
+            "$RUNNER_TEMP/KernelSU-Next"
+          git -C "$RUNNER_TEMP/KernelSU-Next" fetch --depth=1 origin \
+            bfc9d1805b653b44151bebfea79592a8da4c3017
+          git -C "$RUNNER_TEMP/KernelSU-Next" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/KernelSU-Next" log -1 --oneline
+
+          ln -sfn "$RUNNER_TEMP/KernelSU-Next/kernel" drivers/kernelsu
+          grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            sed -i '/^endmenu$/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -n 'kernelsu' drivers/Makefile drivers/Kconfig | tail -5
+
+      - name: Integrate SuSFS for gki-android12-5.10
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/susfs4ksu"
+          git clone --no-checkout \
+            https://gitlab.com/simonpunk/susfs4ksu.git \
+            "$RUNNER_TEMP/susfs4ksu"
+          git -C "$RUNNER_TEMP/susfs4ksu" checkout --detach \
+            2c0f974474e0c8fbcc85cd9a496d3152f42676ba
+          git -C "$RUNNER_TEMP/susfs4ksu" log -1 --oneline
+
+          patch -p1 --fuzz=3 --forward \
+            < "$RUNNER_TEMP/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+
+      - name: Integrate NTSYNC and make it world-writable
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://raw.githubusercontent.com/WildKernels/kernel_patches/4540f58d80cf187ea56300f6f4a6b3def4ca4412/common/ntsync/ntsync_base.patch" \
+            -o "$RUNNER_TEMP/ntsync_base.patch"
+          patch -p1 --forward < "$RUNNER_TEMP/ntsync_base.patch"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          ntsync = Path("drivers/misc/ntsync.c")
+          text = ntsync.read_text()
+          if ".mode" not in text:
+              marker = "\t.name\t\t= NTSYNC_NAME,\n\t.fops\t\t= &ntsync_fops,\n"
+              replacement = (
+                  "\t.name\t\t= NTSYNC_NAME,\n"
+                  "\t.fops\t\t= &ntsync_fops,\n"
+                  "\t.mode\t\t= 0666,\n"
+              )
+              if marker not in text:
+                  raise SystemExit("ntsync miscdevice block not found")
+              ntsync.write_text(text.replace(marker, replacement, 1))
+
+          kconfig = Path("drivers/misc/Kconfig")
+          text = kconfig.read_text()
+          if "config NTSYNC" not in text:
+              block = (
+                  "config NTSYNC\n"
+                  "\ttristate \"NT synchronization primitives\"\n"
+                  "\thelp\n"
+                  "\t  This driver provides a Linux API for NT synchronization\n"
+                  "\t  primitives (semaphores, mutexes and events) used by\n"
+                  "\t  Wine/Proton and similar compatibility layers.\n"
+                  "\n"
+              )
+              index = text.rfind("endmenu")
+              if index < 0:
+                  raise SystemExit("drivers/misc/Kconfig endmenu not found")
+              kconfig.write_text(text[:index] + block + text[index:])
+
+          makefile = Path("drivers/misc/Makefile")
+          text = makefile.read_text()
+          if "ntsync.o" not in text:
+              makefile.write_text(text + "\nobj-$(CONFIG_NTSYNC) += ntsync.o\n")
+          PY
+
+          grep -qE '\.mode[[:space:]]*=[[:space:]]*0666' drivers/misc/ntsync.c
+          grep -n -A4 'config NTSYNC' drivers/misc/Kconfig
+          grep -n 'ntsync' drivers/misc/Makefile
+
+      - name: Commit ephemeral integration
+        run: |
+          set -euo pipefail
+          git config user.name "Satetsu Shigure CI"
+          git config user.email "ci@satetsu-shigure.invalid"
+          git add -A
+          git commit -m "ci: apply KSUN, SuSFS, and ntsync"
+          git status --porcelain
+          git log -1 --stat
+
+      - name: Configure kernel
+        run: |
+          set -euo pipefail
+          rm -rf out
+          mkdir -p out
+          cat arch/arm64/configs/gki_defconfig \
+              arch/arm64/configs/satetsu_shigure.fragment > out/.config
+
+          # V4L2 is intentionally left to vendor_dlkm, but the GKI hidden
+          # media core (MEDIA_SUPPORT, MEDIA_CONTROLLER, VIDEOBUF2_CORE,
+          # V4L2_MEM2MEM_DEV) stays in vmlinux for the vendor modules.
+          # VIDEO_DEV is the visible gate for the hidden VIDEO_V4L2 symbol,
+          # so disable it before olddefconfig resolves the fragment.
+          scripts/config --file out/.config -d VIDEO_DEV
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          required="
+            CONFIG_KSU
+            CONFIG_KSU_SUSFS
+            CONFIG_NTSYNC
+            CONFIG_TRANSPARENT_HUGEPAGE_MADVISE
+            CONFIG_CRYPTO_LZ4
+            CONFIG_LZ4_COMPRESS
+            CONFIG_LZ4_DECOMPRESS
+            CONFIG_ZRAM_DEF_COMP_LZ4
+            CONFIG_USB_RAW_GADGET
+            CONFIG_USB_UAS
+            CONFIG_SND_USB_AUDIO
+            CONFIG_USB_MON
+            CONFIG_WIREGUARD
+          "
+          for sym in $required; do
+            grep -q "^${sym}=y$" out/.config || {
+              echo "ERROR: ${sym} is not =y"
+              exit 1
+            }
+          done
+
+          unset_symbols="
+            CONFIG_USER_NS
+            CONFIG_CFS_BANDWIDTH
+            CONFIG_CGROUP_PIDS
+            CONFIG_DEVTMPFS_MOUNT
+            CONFIG_VIDEO_V4L2
+          "
+          for sym in $unset_symbols; do
+            if grep -qE "^${sym}=(y|m)$" out/.config; then
+              echo "ERROR: ${sym} must be unset"
+              exit 1
+            fi
+          done
+
+          grep -E '^CONFIG_(LOCALVERSION|KSU|KSU_SUSFS|NTSYNC|ZRAM|ZSMALLOC|PELT_UTIL|SYSVIPC|POSIX_MQUEUE|USERS|USER_NS|VIDEO_V4L2)' \
+            out/.config | head -60
+
+      - name: Build Image and Module.symvers
+        run: |
+          set -euo pipefail
+          # clang (including AOSP r416183b) rejects the GCC-only dotted
+          # -mcpu=cortex-a76.cortex-a55 name.  -mcpu=cortex-a55 is the
+          # common feature baseline of the A76/A55 cluster and -mtune
+          # targets the A76, which is the clang equivalent used by the
+          # previously verified builds.
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            LOCALVERSION= \
+            KCFLAGS="-mcpu=cortex-a55 -mtune=cortex-a76" \
+            KBUILD_BUILD_USER="hiruko-puppetmaster" \
+            KBUILD_BUILD_HOST="Satetsu-Shigure" \
+            Image modules
+
+          test -s out/arch/arm64/boot/Image
+          test -s out/vmlinux.symvers
+          test -s out/Module.symvers
+          grep -q '^#define UTS_RELEASE "5.10.275-android12-9-Satetsu-Shigure"$' \
+            out/include/generated/utsrelease.h
+          cat out/include/generated/utsrelease.h
+          ls -lh out/arch/arm64/boot/Image out/Module.symvers
+
+      - name: Verify KMI symbols
+        run: |
+          set -euo pipefail
+          python3 KMI_function_symbols_test.py \
+            android/abi_gki_aarch64.xml out/vmlinux.symvers
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          symvers = {}
+          for line in Path("out/Module.symvers").read_text().splitlines():
+              fields = line.split("\t")
+              if len(fields) >= 2:
+                  symvers[fields[1]] = fields[0]
+
+          # VIDEO_V4L2 is deliberately disabled; vendor_dlkm supplies the
+          # media stack on this device.  Check every other MTK/Transsion
+          # ABI symbol rather than failing on the intentionally absent
+          # media group.
+          media_prefixes = (
+              "v4l2_", "vb2_", "video_", "media_", "cec_", "rc_",
+              "v4l_", "videobuf", "dvb_",
+              "__v4l2_", "__vb2_", "__video_", "__media_", "__cec_",
+          )
+          missing = []
+          media_missing = []
+          for list_name in (
+              "android/abi_gki_aarch64_mtk",
+              "android/abi_gki_aarch64_transsion",
+          ):
+              for raw in Path(list_name).read_text().splitlines():
+                  symbol = raw.strip()
+                  if not symbol or symbol.startswith("[") or symbol.startswith("#"):
+                      continue
+                  if symbol in symvers:
+                      continue
+                  if symbol.startswith(media_prefixes):
+                      media_missing.append(symbol)
+                  else:
+                      missing.append((list_name, symbol))
+
+          print("Module.symvers entries:", len(symvers))
+          print("Media symbols intentionally supplied by vendor_dlkm:", len(media_missing))
+          if missing:
+              for list_name, symbol in missing[:100]:
+                  print(f"MISSING {list_name}: {symbol}")
+              raise SystemExit(f"{len(missing)} non-media MTK/Transsion ABI symbols are missing")
+          print("All non-media MTK/Transsion ABI symbols are exported")
+          PY
+
+      - name: Package AnyKernel3
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/AnyKernel3"
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git \
+            "$RUNNER_TEMP/AnyKernel3"
+          cd "$RUNNER_TEMP/AnyKernel3"
+
+          sed -i 's|^BLOCK=.*|BLOCK=boot;|' anykernel.sh
+          sed -i 's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=1;|' anykernel.sh
+          sed -i 's|^do\.devicecheck=.*|do.devicecheck=0;|' anykernel.sh
+          sed -i 's|^kernel\.string=.*|kernel.string=Satetsu-Shigure 5.10.275 by hiruko-puppetmaster|' anykernel.sh
+          grep -n '^BLOCK=\|^IS_SLOT_DEVICE=\|^do\.devicecheck=\|^kernel\.string=' anykernel.sh
+
+          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" Image
+          mkdir -p scripts
+          cp "$GITHUB_WORKSPACE/scripts/satetsu_shigure_tune.sh" scripts/
+
+          zip -r9 "$GITHUB_WORKSPACE/Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip" . \
+            -x '.git/*'
+          cd "$GITHUB_WORKSPACE"
+          unzip -l Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip | \
+            grep -E 'Image|satetsu_shigure_tune.sh|anykernel.sh'
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Satetsu-Shigure-5.10.275-X6882
+          path: |
+            Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip
+            out/arch/arm64/boot/Image
+            scripts/satetsu_shigure_tune.sh
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: satetsu-shigure-r${{ github.run_number }}
+          name: Satetsu-Shigure r${{ github.run_number }}
+          fail_on_unmatched_files: true
+          files: |
+            Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip
+            out/arch/arm64/boot/Image
+            scripts/satetsu_shigure_tune.sh
