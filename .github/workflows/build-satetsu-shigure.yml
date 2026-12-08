@@ -1,0 +1,479 @@
+name: Build Satetsu-Shigure
+
+on:
+  push:
+    branches:
+      - satetsu-shigure
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build 5.10.275 X6882
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/local/.ghcup
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex git libssl-dev \
+            libelf-dev patch python3 python3-lxml python3-rich unzip zip zstd
+          python3 -c 'import lxml, rich; print("python KMI dependencies OK")'
+
+      - name: Install AOSP clang r416183b
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fsSL \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/clang"
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: Integrate KernelSU-Next next-susfs
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/KernelSU-Next"
+          git clone --depth=1 --branch next-susfs \
+            https://github.com/pershoot/KernelSU-Next.git \
+            "$RUNNER_TEMP/KernelSU-Next"
+          git -C "$RUNNER_TEMP/KernelSU-Next" fetch --depth=1 origin \
+            bfc9d1805b653b44151bebfea79592a8da4c3017
+          git -C "$RUNNER_TEMP/KernelSU-Next" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/KernelSU-Next" log -1 --oneline
+
+          ln -sfn "$RUNNER_TEMP/KernelSU-Next/kernel" drivers/kernelsu
+          grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            sed -i '/^endmenu$/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -n 'kernelsu' drivers/Makefile drivers/Kconfig | tail -5
+
+      - name: Integrate SuSFS for gki-android12-5.10
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/susfs4ksu"
+          git clone --no-checkout \
+            https://gitlab.com/simonpunk/susfs4ksu.git \
+            "$RUNNER_TEMP/susfs4ksu"
+          git -C "$RUNNER_TEMP/susfs4ksu" checkout --detach \
+            2c0f974474e0c8fbcc85cd9a496d3152f42676ba
+          git -C "$RUNNER_TEMP/susfs4ksu" log -1 --oneline
+
+          cp "$RUNNER_TEMP/susfs4ksu/kernel_patches/fs/"* fs/
+          cp "$RUNNER_TEMP/susfs4ksu/kernel_patches/include/linux/"* include/linux/
+          test -s include/linux/susfs_def.h
+          test -s include/linux/susfs.h
+          test -s fs/susfs.c
+
+          patch -p1 --fuzz=3 --forward \
+            < "$RUNNER_TEMP/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+
+      - name: Integrate NTSYNC and make it world-writable
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://raw.githubusercontent.com/WildKernels/kernel_patches/4540f58d80cf187ea56300f6f4a6b3def4ca4412/common/ntsync/ntsync_base.patch" \
+            -o "$RUNNER_TEMP/ntsync_base.patch"
+          patch -p1 --forward < "$RUNNER_TEMP/ntsync_base.patch"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          ntsync = Path("drivers/misc/ntsync.c")
+          text = ntsync.read_text()
+          if ".mode" not in text:
+              marker = "\t.name\t\t= NTSYNC_NAME,\n\t.fops\t\t= &ntsync_fops,\n"
+              replacement = (
+                  "\t.name\t\t= NTSYNC_NAME,\n"
+                  "\t.fops\t\t= &ntsync_fops,\n"
+                  "\t.mode\t\t= 0666,\n"
+              )
+              if marker not in text:
+                  raise SystemExit("ntsync miscdevice block not found")
+              text = text.replace(marker, replacement, 1)
+
+          shim = (
+              "/*\n"
+              " * 5.10 compatibility: ntsync uses the newer generic lockdep\n"
+              " * assertion API, which this kernel does not provide.\n"
+              " */\n"
+              "#ifndef lockdep_assert\n"
+              "# ifdef CONFIG_LOCKDEP\n"
+              "#  define lockdep_assert(cond) WARN_ON_ONCE(debug_locks && !(cond))\n"
+              "# else\n"
+              "#  define lockdep_assert(cond) do { (void)(cond); } while (0)\n"
+              "# endif\n"
+              "#endif\n"
+              "#ifndef lockdep_is_held\n"
+              "# define lockdep_is_held(lock) (1)\n"
+              "#endif\n"
+              "#ifndef LOCK_STATE_NOT_HELD\n"
+              "# define LOCK_STATE_NOT_HELD 0\n"
+              "#endif\n"
+              "\n"
+          )
+          if "5.10 compatibility: ntsync uses" not in text:
+              marker = '#define NTSYNC_NAME\t"ntsync"\n'
+              if marker not in text:
+                  raise SystemExit("ntsync NTSYNC_NAME marker not found")
+              text = text.replace(marker, shim + marker, 1)
+
+          ntsync.write_text(text)
+
+          kconfig = Path("drivers/misc/Kconfig")
+          text = kconfig.read_text()
+          if "config NTSYNC" not in text:
+              block = (
+                  "config NTSYNC\n"
+                  "\ttristate \"NT synchronization primitives\"\n"
+                  "\thelp\n"
+                  "\t  This driver provides a Linux API for NT synchronization\n"
+                  "\t  primitives (semaphores, mutexes and events) used by\n"
+                  "\t  Wine/Proton and similar compatibility layers.\n"
+                  "\n"
+              )
+              index = text.rfind("endmenu")
+              if index < 0:
+                  raise SystemExit("drivers/misc/Kconfig endmenu not found")
+              kconfig.write_text(text[:index] + block + text[index:])
+
+          makefile = Path("drivers/misc/Makefile")
+          text = makefile.read_text()
+          if "ntsync.o" not in text:
+              makefile.write_text(text + "\nobj-$(CONFIG_NTSYNC) += ntsync.o\n")
+          PY
+
+          grep -qE '\.mode[[:space:]]*=[[:space:]]*0666' drivers/misc/ntsync.c
+          grep -n -A4 'config NTSYNC' drivers/misc/Kconfig
+          grep -n 'ntsync' drivers/misc/Makefile
+
+      - name: Verify patch cleanliness and kABI slots
+        run: |
+          set -euo pipefail
+          rejected=$(find . -name '*.rej' -print)
+          if [ -n "$rejected" ]; then
+            echo "ERROR: rejected patch hunks found:"
+            echo "$rejected"
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          expected = {
+              "include/linux/sched.h": (
+                  "task_struct",
+                  (
+                      "ANDROID_KABI_USE(6, struct sysv_sem sysvsem);",
+                      "_ANDROID_KABI_REPLACE(ANDROID_KABI_RESERVE(7); "
+                      "ANDROID_KABI_RESERVE(8), struct sysv_shm sysvshm);",
+                  ),
+              ),
+              "include/linux/sched/user.h": (
+                  "user_struct",
+                  (
+                      "ANDROID_KABI_USE(1, unsigned long mq_bytes);",
+                      "ANDROID_KABI_RESERVE(2);",
+                  ),
+              ),
+          }
+
+          def struct_body(text, name):
+              match = re.search(rf"\bstruct\s+{name}\s*\{{", text)
+              if not match:
+                  raise SystemExit(f"{name}: definition not found")
+              start = match.end() - 1
+              depth = 0
+              state = None
+              i = start
+              while i < len(text):
+                  ch = text[i]
+                  nxt = text[i + 1] if i + 1 < len(text) else ""
+                  if state == "line":
+                      if ch == "\n":
+                          state = None
+                  elif state == "block":
+                      if ch == "*" and nxt == "/":
+                          state = None
+                          i += 1
+                  elif state in ("string", "char"):
+                      quote = '"' if state == "string" else "'"
+                      if ch == "\\":
+                          i += 1
+                      elif ch == quote:
+                          state = None
+                  elif ch == "/" and nxt == "/":
+                      state = "line"
+                      i += 1
+                  elif ch == "/" and nxt == "*":
+                      state = "block"
+                      i += 1
+                  elif ch == '"':
+                      state = "string"
+                  elif ch == "'":
+                      state = "char"
+                  elif ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return text[start + 1:i]
+                  i += 1
+              raise SystemExit(f"{name}: unterminated definition")
+
+          for path, (name, markers) in expected.items():
+              body = struct_body(Path(path).read_text(), name)
+              missing = [marker for marker in markers if marker not in body]
+              if missing:
+                  raise SystemExit(f"{name}: missing kABI markers {missing}")
+              slots = [int(slot) for slot in re.findall(r"ANDROID_KABI_USE\((\d+),", body)]
+              duplicates = sorted({slot for slot in slots if slots.count(slot) > 1})
+              if duplicates:
+                  raise SystemExit(f"{name}: duplicate ANDROID_KABI_USE slots {duplicates}")
+          print("patch cleanliness and kABI slot checks passed")
+          PY
+
+      - name: Commit ephemeral integration
+        run: |
+          set -euo pipefail
+          git config user.name "Satetsu Shigure CI"
+          git config user.email "ci@satetsu-shigure.invalid"
+          git add -A
+          git commit -m "ci: apply KSUN, SuSFS, and ntsync"
+          git status --porcelain
+          git log -1 --stat
+
+      - name: Configure kernel
+        run: |
+          set -euo pipefail
+          rm -rf out
+          mkdir -p out
+          cat arch/arm64/configs/gki_defconfig \
+              arch/arm64/configs/satetsu_shigure.fragment > out/.config
+
+          # V4L2 is intentionally left to vendor_dlkm, but the GKI hidden
+          # media core (MEDIA_SUPPORT, MEDIA_CONTROLLER, VIDEOBUF2_CORE,
+          # V4L2_MEM2MEM_DEV) stays in vmlinux for the vendor modules.
+          # VIDEO_DEV is the visible gate for the hidden VIDEO_V4L2 symbol,
+          # so disable it before olddefconfig resolves the fragment.
+          scripts/config --file out/.config -d VIDEO_DEV
+
+          # CI-only: GKI uses full LTO, CFI, and DWARF4.  vmlinux linking
+          # with DWARF debug info exhausts the memory and disk of a hosted
+          # runner, so drop debug info here.  The release Image is binary
+          # and does not ship DWARF; the fragment remains unchanged.
+          scripts/config --file out/.config -d DEBUG_INFO
+          scripts/config --file out/.config -d DEBUG_INFO_DWARF4
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          if grep -q '^CONFIG_DEBUG_INFO=y$' out/.config; then
+            echo "ERROR: CONFIG_DEBUG_INFO must stay disabled in CI"
+            exit 1
+          fi
+          grep -E '^# CONFIG_DEBUG_INFO' out/.config
+
+          required="
+            CONFIG_KSU
+            CONFIG_KSU_SUSFS
+            CONFIG_NTSYNC
+            CONFIG_TRANSPARENT_HUGEPAGE_MADVISE
+            CONFIG_CRYPTO_LZ4
+            CONFIG_LZ4_COMPRESS
+            CONFIG_LZ4_DECOMPRESS
+            CONFIG_ZRAM_DEF_COMP_LZ4
+            CONFIG_USB_RAW_GADGET
+            CONFIG_USB_UAS
+            CONFIG_SND_USB_AUDIO
+            CONFIG_USB_MON
+            CONFIG_WIREGUARD
+            CONFIG_USER_NS
+            CONFIG_IP_SET
+          "
+          for sym in $required; do
+            grep -q "^${sym}=y$" out/.config || {
+              echo "ERROR: ${sym} is not =y"
+              exit 1
+            }
+          done
+
+          unset_symbols="
+            CONFIG_CFS_BANDWIDTH
+            CONFIG_CGROUP_PIDS
+            CONFIG_DEVTMPFS_MOUNT
+            CONFIG_VIDEO_V4L2
+          "
+          for sym in $unset_symbols; do
+            if grep -qE "^${sym}=(y|m)$" out/.config; then
+              echo "ERROR: ${sym} must be unset"
+              exit 1
+            fi
+          done
+
+          grep -E '^CONFIG_(LOCALVERSION|KSU|KSU_SUSFS|NTSYNC|ZRAM|ZSMALLOC|PELT_UTIL|SYSVIPC|POSIX_MQUEUE|USERS|USER_NS|VIDEO_V4L2)' \
+            out/.config | head -60
+
+      - name: Build Image and Module.symvers
+        run: |
+          set -euo pipefail
+          # clang (including AOSP r416183b) rejects the GCC-only dotted
+          # -mcpu=cortex-a76.cortex-a55 name.  -mcpu=cortex-a55 is the
+          # common feature baseline of the A76/A55 cluster and -mtune
+          # targets the A76, which is the clang equivalent used by the
+          # previously verified builds.
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            LOCALVERSION= \
+            KCFLAGS="-mcpu=cortex-a55 -mtune=cortex-a76" \
+            KBUILD_BUILD_USER="hiruko-puppetmaster" \
+            KBUILD_BUILD_HOST="Satetsu-Shigure" \
+            Image modules
+
+          test -s out/arch/arm64/boot/Image
+          test -s out/vmlinux.symvers
+          test -s out/Module.symvers
+          grep -q '^#define UTS_RELEASE "5.10.275-android12-9-Satetsu-Shigure"$' \
+            out/include/generated/utsrelease.h
+          cat out/include/generated/utsrelease.h
+          ls -lh out/arch/arm64/boot/Image out/Module.symvers
+
+      - name: Verify KMI symbols
+        run: |
+          set -euo pipefail
+
+          # The generic android/abi_gki_aarch64.xml corpus predates this
+          # device tree's vendor changes, so full CRC parity is not
+          # achievable.  Keep the mismatch report advisory, but still fail
+          # on script/runtime errors.  Phase 2B kABI slots are checked
+          # separately; the MTK/Transsion export check below remains a
+          # hard gate.
+          set +e
+          python3 KMI_function_symbols_test.py \
+            android/abi_gki_aarch64.xml out/vmlinux.symvers \
+            > "$RUNNER_TEMP/kmi.log" 2>&1
+          kmi_rc=$?
+          set -e
+
+          if [ "$kmi_rc" -eq 0 ]; then
+            cat "$RUNNER_TEMP/kmi.log"
+          elif [ "$kmi_rc" -eq 1 ] && \
+               grep -q "mismatched crc values" "$RUNNER_TEMP/kmi.log"; then
+            echo "WARNING: KMI CRC corpus mismatch (advisory for this device tree)"
+            head -40 "$RUNNER_TEMP/kmi.log" || true
+            tail -3 "$RUNNER_TEMP/kmi.log" || true
+          else
+            cat "$RUNNER_TEMP/kmi.log"
+            exit "$kmi_rc"
+          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          symvers = {}
+          for line in Path("out/Module.symvers").read_text().splitlines():
+              fields = line.split("\t")
+              if len(fields) >= 2:
+                  symvers[fields[1]] = fields[0]
+
+          # VIDEO_V4L2 is deliberately disabled; vendor_dlkm supplies the
+          # media stack on this device.  Check every other MTK/Transsion
+          # ABI symbol rather than failing on the intentionally absent
+          # media group.
+          media_prefixes = (
+              "v4l2_", "vb2_", "video_", "media_", "cec_", "rc_",
+              "v4l_", "videobuf", "dvb_",
+              "__v4l2_", "__vb2_", "__video_", "__media_", "__cec_",
+          )
+          missing = []
+          media_missing = []
+          for list_name in (
+              "android/abi_gki_aarch64_mtk",
+              "android/abi_gki_aarch64_transsion",
+          ):
+              for raw in Path(list_name).read_text().splitlines():
+                  symbol = raw.strip()
+                  if not symbol or symbol.startswith("[") or symbol.startswith("#"):
+                      continue
+                  if symbol in symvers:
+                      continue
+                  if symbol.startswith(media_prefixes):
+                      media_missing.append(symbol)
+                  else:
+                      missing.append((list_name, symbol))
+
+          print("Module.symvers entries:", len(symvers))
+          print("Media symbols intentionally supplied by vendor_dlkm:", len(media_missing))
+          if missing:
+              for list_name, symbol in missing[:100]:
+                  print(f"MISSING {list_name}: {symbol}")
+              raise SystemExit(f"{len(missing)} non-media MTK/Transsion ABI symbols are missing")
+          print("All non-media MTK/Transsion ABI symbols are exported")
+          PY
+
+      - name: Package AnyKernel3
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/AnyKernel3"
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git \
+            "$RUNNER_TEMP/AnyKernel3"
+          cd "$RUNNER_TEMP/AnyKernel3"
+
+          sed -i 's|^BLOCK=.*|BLOCK=boot;|' anykernel.sh
+          sed -i 's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=1;|' anykernel.sh
+          sed -i 's|^do\.devicecheck=.*|do.devicecheck=0;|' anykernel.sh
+          sed -i 's|^kernel\.string=.*|kernel.string=Satetsu-Shigure 5.10.275 by hiruko-puppetmaster|' anykernel.sh
+          grep -n '^BLOCK=\|^IS_SLOT_DEVICE=\|^do\.devicecheck=\|^kernel\.string=' anykernel.sh
+
+          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" Image
+          mkdir -p scripts
+          cp "$GITHUB_WORKSPACE/scripts/satetsu_shigure_tune.sh" scripts/
+
+          zip -r9 "$GITHUB_WORKSPACE/Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip" . \
+            -x '.git/*'
+          cd "$GITHUB_WORKSPACE"
+          unzip -l Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip | \
+            grep -E 'Image|satetsu_shigure_tune.sh|anykernel.sh'
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Satetsu-Shigure-5.10.275-X6882
+          path: |
+            Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip
+            out/arch/arm64/boot/Image
+            scripts/satetsu_shigure_tune.sh
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO || 'hiruko-puppetmaster/Satetsu-Shigure-Releases' }}
+        run: |
+          set -euo pipefail
+          tag="satetsu-shigure-${GITHUB_SHA::12}-r${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" \
+            --repo "$RELEASE_REPO" \
+            --title "Satetsu-Shigure ${GITHUB_SHA::7} (r${GITHUB_RUN_NUMBER})" \
+            --notes "Built from \`${GITHUB_REPOSITORY}\` at \`${GITHUB_SHA}\` (run [${GITHUB_RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}))." \
+            Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip \
+            out/arch/arm64/boot/Image \
+            scripts/satetsu_shigure_tune.sh
