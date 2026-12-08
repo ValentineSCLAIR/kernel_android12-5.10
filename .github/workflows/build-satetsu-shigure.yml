@@ -109,7 +109,35 @@ jobs:
               )
               if marker not in text:
                   raise SystemExit("ntsync miscdevice block not found")
-              ntsync.write_text(text.replace(marker, replacement, 1))
+              text = text.replace(marker, replacement, 1)
+
+          shim = (
+              "/*\n"
+              " * 5.10 compatibility: ntsync uses the newer generic lockdep\n"
+              " * assertion API, which this kernel does not provide.\n"
+              " */\n"
+              "#ifndef lockdep_assert\n"
+              "# ifdef CONFIG_LOCKDEP\n"
+              "#  define lockdep_assert(cond) WARN_ON_ONCE(debug_locks && !(cond))\n"
+              "# else\n"
+              "#  define lockdep_assert(cond) do { (void)(cond); } while (0)\n"
+              "# endif\n"
+              "#endif\n"
+              "#ifndef lockdep_is_held\n"
+              "# define lockdep_is_held(lock) (1)\n"
+              "#endif\n"
+              "#ifndef LOCK_STATE_NOT_HELD\n"
+              "# define LOCK_STATE_NOT_HELD 0\n"
+              "#endif\n"
+              "\n"
+          )
+          if "5.10 compatibility: ntsync uses" not in text:
+              marker = '#define NTSYNC_NAME\t"ntsync"\n'
+              if marker not in text:
+                  raise SystemExit("ntsync NTSYNC_NAME marker not found")
+              text = text.replace(marker, shim + marker, 1)
+
+          ntsync.write_text(text)
 
           kconfig = Path("drivers/misc/Kconfig")
           text = kconfig.read_text()
