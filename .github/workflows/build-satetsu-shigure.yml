@@ -321,6 +321,7 @@ jobs:
           unset_symbols="
             CONFIG_CFS_BANDWIDTH
             CONFIG_CGROUP_PIDS
+            CONFIG_CGROUP_DEVICE
             CONFIG_DEVTMPFS_MOUNT
           "
           for sym in $unset_symbols; do
@@ -427,10 +428,16 @@ jobs:
               if expected[symbol] != actual[symbol]
           )
           print("KMI CRC mismatch count:", len(mismatches))
-          print("First 30 mismatched symbols:")
-          for symbol in mismatches[:30]:
+          print("First 15 mismatched symbols:")
+          for symbol in mismatches[:15]:
               print(f"- {symbol}")
           PY
+
+            echo "Enabled config diff (gki_defconfig vs out/.config):"
+            diff -u \
+              --label gki_defconfig --label out/.config \
+              <(grep -E '^CONFIG_(CGROUP|SCHED|MM_|RCU|IPC|SYSVIPC|POSIX_MQUEUE)[A-Z0-9_]*=y$' arch/arm64/configs/gki_defconfig | sort -u) \
+              <(grep -E '^CONFIG_(CGROUP|SCHED|MM_|RCU|IPC|SYSVIPC|POSIX_MQUEUE)[A-Z0-9_]*=y$' out/.config | sort -u) || true
           fi
 
           if [ "$vendor_rc" -ne 0 ] || [ "$kmi_rc" -ne 0 ]; then
