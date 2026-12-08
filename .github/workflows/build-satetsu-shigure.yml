@@ -78,6 +78,12 @@ jobs:
             2c0f974474e0c8fbcc85cd9a496d3152f42676ba
           git -C "$RUNNER_TEMP/susfs4ksu" log -1 --oneline
 
+          cp "$RUNNER_TEMP/susfs4ksu/kernel_patches/fs/"* fs/
+          cp "$RUNNER_TEMP/susfs4ksu/kernel_patches/include/linux/"* include/linux/
+          test -s include/linux/susfs_def.h
+          test -s include/linux/susfs.h
+          test -s fs/susfs.c
+
           patch -p1 --fuzz=3 --forward \
             < "$RUNNER_TEMP/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
 
