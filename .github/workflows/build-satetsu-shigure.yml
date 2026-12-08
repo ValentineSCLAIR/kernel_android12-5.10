@@ -164,12 +164,55 @@ jobs:
               ),
           }
 
+          def struct_body(text, name):
+              match = re.search(rf"\bstruct\s+{name}\s*\{{", text)
+              if not match:
+                  raise SystemExit(f"{name}: definition not found")
+              start = match.end() - 1
+              depth = 0
+              state = None
+              i = start
+              while i < len(text):
+                  ch = text[i]
+                  nxt = text[i + 1] if i + 1 < len(text) else ""
+                  if state == "line":
+                      if ch == "\n":
+                          state = None
+                  elif state == "block":
+                      if ch == "*" and nxt == "/":
+                          state = None
+                          i += 1
+                  elif state in ("string", "char"):
+                      quote = '"' if state == "string" else "'"
+                      if ch == "\\":
+                          i += 1
+                      elif ch == quote:
+                          state = None
+                  elif ch == "/" and nxt == "/":
+                      state = "line"
+                      i += 1
+                  elif ch == "/" and nxt == "*":
+                      state = "block"
+                      i += 1
+                  elif ch == '"':
+                      state = "string"
+                  elif ch == "'":
+                      state = "char"
+                  elif ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return text[start + 1:i]
+                  i += 1
+              raise SystemExit(f"{name}: unterminated definition")
+
           for path, (name, markers) in expected.items():
-              text = Path(path).read_text()
-              missing = [marker for marker in markers if marker not in text]
+              body = struct_body(Path(path).read_text(), name)
+              missing = [marker for marker in markers if marker not in body]
               if missing:
                   raise SystemExit(f"{name}: missing kABI markers {missing}")
-              slots = [int(slot) for slot in re.findall(r"ANDROID_KABI_USE\((\d+),", text)]
+              slots = [int(slot) for slot in re.findall(r"ANDROID_KABI_USE\((\d+),", body)]
               duplicates = sorted({slot for slot in slots if slots.count(slot) > 1})
               if duplicates:
                   raise SystemExit(f"{name}: duplicate ANDROID_KABI_USE slots {duplicates}")
