@@ -3012,20 +3012,6 @@ int vb2_thread_stop(struct vb2_queue *q)
 }
 EXPORT_SYMBOL_GPL(vb2_thread_stop);
 
-/*
- * CONFIG_VIDEO_V4L2 is intentionally disabled in this build, so
- * v4l2-mc.o is not linked into vmlinux.  vb2_core_streamon() still
- * references this helper; provide a non-exported no-op for the
- * built-in videobuf2 core.  The vendor V4L2/media stack lives in
- * vendor_dlkm and handles its own media-source management.
- */
-#if defined(CONFIG_MEDIA_CONTROLLER) && !defined(CONFIG_VIDEO_V4L2)
-int v4l_vb2q_enable_media_source(struct vb2_queue *q)
-{
-	return 0;
-}
-#endif
-
 MODULE_DESCRIPTION("Media buffer core framework");
 MODULE_AUTHOR("Pawel Osciak <pawel@osciak.com>, Marek Szyprowski");
 MODULE_LICENSE("GPL");

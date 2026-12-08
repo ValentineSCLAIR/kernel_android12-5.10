@@ -33,7 +33,7 @@ CONFIG_KSU_SUSFS_SUS_MAP=y
 CONFIG_NTSYNC=y
 CONFIG_TRANSPARENT_HUGEPAGE=y
 CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y
-CONFIG_ARM64_VA_BITS_48=y
+CONFIG_ARM64_VA_BITS_39=y
 
 # ==============================================================================
 # 4. LZ4 Default Compression (ZRAM Default, Kernel Crypto & SquashFS)
