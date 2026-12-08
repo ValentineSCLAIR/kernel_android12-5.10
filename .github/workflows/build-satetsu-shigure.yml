@@ -399,12 +399,16 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: satetsu-shigure-r${{ github.run_number }}
-          name: Satetsu-Shigure r${{ github.run_number }}
-          fail_on_unmatched_files: true
-          files: |
-            Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip
-            out/arch/arm64/boot/Image
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_REPO: ${{ vars.RELEASE_REPO || 'hiruko-puppetmaster/Satetsu-Shigure-Releases' }}
+        run: |
+          set -euo pipefail
+          tag="satetsu-shigure-${GITHUB_SHA::12}-r${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" \
+            --repo "$RELEASE_REPO" \
+            --title "Satetsu-Shigure ${GITHUB_SHA::7} (r${GITHUB_RUN_NUMBER})" \
+            --notes "Built from \`${GITHUB_REPOSITORY}\` at \`${GITHUB_SHA}\` (run [${GITHUB_RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}))." \
+            Satetsu-Shigure-5.10.275-X6882-AnyKernel3.zip \
+            out/arch/arm64/boot/Image \
             scripts/satetsu_shigure_tune.sh
