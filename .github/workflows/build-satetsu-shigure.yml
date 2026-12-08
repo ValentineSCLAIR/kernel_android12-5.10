@@ -277,7 +277,21 @@ jobs:
           # VIDEO_DEV is the visible gate for the hidden VIDEO_V4L2 symbol,
           # so disable it before olddefconfig resolves the fragment.
           scripts/config --file out/.config -d VIDEO_DEV
+
+          # CI-only: GKI uses full LTO, CFI, and DWARF4.  vmlinux linking
+          # with DWARF debug info exhausts the memory and disk of a hosted
+          # runner, so drop debug info here.  The release Image is binary
+          # and does not ship DWARF; the fragment remains unchanged.
+          scripts/config --file out/.config -d DEBUG_INFO
+          scripts/config --file out/.config -d DEBUG_INFO_DWARF4
+
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          if grep -q '^CONFIG_DEBUG_INFO=y$' out/.config; then
+            echo "ERROR: CONFIG_DEBUG_INFO must stay disabled in CI"
+            exit 1
+          fi
+          grep -E '^# CONFIG_DEBUG_INFO' out/.config
 
           required="
             CONFIG_KSU
