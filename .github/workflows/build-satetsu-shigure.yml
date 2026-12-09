@@ -437,6 +437,9 @@ jobs:
               print(f"- {symbol}")
           PY
 
+            echo "Full KMI analyzer output:"
+            cat "$RUNNER_TEMP/kmi.log" || true
+
             echo "Enabled config diff (gki_defconfig vs out/.config):"
             diff -u \
               --label gki_defconfig --label out/.config \
@@ -449,6 +452,19 @@ jobs:
             exit 1
           fi
           echo "KMI verification passed"
+
+      - name: Upload KMI diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmi-diagnostics-${{ github.sha }}
+          path: |
+            out/vmlinux.symvers
+            out/Module.symvers
+            out/.config
+            ${{ runner.temp }}/kmi.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Package AnyKernel3
         run: |
