@@ -430,7 +430,7 @@ jobs:
           )
           print("KMI CRC mismatch count:", len(mismatches))
           print("First 15 mismatched symbols:")
-          for symbol in mismatches[:15]:
+          for symbol in mismatches[:30]:
               print(f"- {symbol}")
           PY
 
