@@ -306,7 +306,6 @@ jobs:
             CONFIG_USB_RAW_GADGET
             CONFIG_USB_UAS
             CONFIG_SND_USB_AUDIO
-            CONFIG_USB_MON
             CONFIG_WIREGUARD
             CONFIG_USER_NS
             CONFIG_IP_SET
@@ -324,6 +323,10 @@ jobs:
             CONFIG_CGROUP_DEVICE
             CONFIG_DEVTMPFS_MOUNT
             CONFIG_BRIDGE_NETFILTER
+            CONFIG_BLK_DEV_SR
+            CONFIG_CDROM
+            CONFIG_NF_TABLES
+            CONFIG_USB_MON
           "
           for sym in $unset_symbols; do
             if grep -qE "^${sym}=(y|m)$" out/.config; then

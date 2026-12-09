@@ -16,7 +16,9 @@
 #include <linux/atomic.h>
 #include <linux/uidgid.h>
 #include <linux/wait.h>
+#ifndef __GENKSYMS__
 #include <linux/rwsem.h>
+#endif
 #include <linux/android_kabi.h>
 
 struct file;
@@ -214,10 +216,12 @@ struct kernfs_root {
 	ANDROID_KABI_RESERVE(1);
 };
 
+#ifndef __GENKSYMS__
 struct kernfs_root_ext {
 	struct kernfs_root	root;
 	struct rw_semaphore	kernfs_rwsem;
 };
+#endif
 
 struct kernfs_open_file {
 	/* published fields */

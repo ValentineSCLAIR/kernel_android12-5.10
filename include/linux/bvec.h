@@ -7,7 +7,9 @@
 #ifndef __LINUX_BVEC_ITER_H
 #define __LINUX_BVEC_ITER_H
 
+#ifndef __GENKSYMS__
 #include <linux/highmem.h>
+#endif
 #include <linux/bug.h>
 #include <linux/errno.h>
 #include <linux/limits.h>
@@ -184,6 +186,7 @@ static inline void bvec_advance(const struct bio_vec *bvec,
 	}
 }
 
+#ifndef __GENKSYMS__
 /**
  * memcpy_from_bvec - copy data from a bvec
  * @bvec: bvec to copy from
@@ -216,5 +219,6 @@ static inline void memzero_bvec(struct bio_vec *bvec)
 {
 	memzero_page(bvec->bv_page, bvec->bv_offset, bvec->bv_len);
 }
+#endif
 
 #endif /* __LINUX_BVEC_ITER_H */
