@@ -323,6 +323,7 @@ jobs:
             CONFIG_CGROUP_PIDS
             CONFIG_CGROUP_DEVICE
             CONFIG_DEVTMPFS_MOUNT
+            CONFIG_BRIDGE_NETFILTER
           "
           for sym in $unset_symbols; do
             if grep -qE "^${sym}=(y|m)$" out/.config; then
