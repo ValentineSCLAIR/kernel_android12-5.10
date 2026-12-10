@@ -5,6 +5,12 @@ CONFIG_LOCALVERSION="-android12-9-Satetsu-Shigure"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_MODVERSIONS=y
 
+# Match the 5.10.274 boot cmdline exactly (no noirqdebug).
+CONFIG_CMDLINE="stack_depot_disable=on kasan.stacktrace=off kvm-arm.mode=protected cgroup_disable=pressure cgroup.memory=nokmem"
+
+# SuSFS handles uname spoofing; disable the duplicate kernel override.
+# CONFIG_UNAME_OVERRIDE is not set
+
 # ==============================================================================
 # 2. KernelSU-Next (KSUN) & SuSFS Root / Bootloader Spoofing
 # ==============================================================================
@@ -64,7 +70,7 @@ CONFIG_CGROUPS=y
 # CONFIG_CFS_BANDWIDTH is not set
 # CONFIG_CGROUP_PIDS is not set
 CONFIG_DEVTMPFS=y
-# CONFIG_DEVTMPFS_MOUNT is not set
+CONFIG_DEVTMPFS_MOUNT=y
 CONFIG_TMPFS_XATTR=y
 CONFIG_TMPFS_POSIX_ACL=y
 CONFIG_OVERLAY_FS=y
@@ -110,6 +116,10 @@ CONFIG_IP_NF_TARGET_TTL=y
 CONFIG_IP6_NF_TARGET_HL=y
 CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
 CONFIG_RCU_FAST_NO_HZ=y
+
+# Match the 5.10.274 default CPUFreq governor.
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
 
 # ==============================================================================
 # 7. USB Gadget configfs & Userspace Raw Gadget (Phone -> Host PC/Laptop)

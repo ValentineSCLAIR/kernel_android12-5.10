@@ -304,6 +304,8 @@ jobs:
             CONFIG_NTSYNC
             CONFIG_TRANSPARENT_HUGEPAGE
             CONFIG_TRANSPARENT_HUGEPAGE_MADVISE
+            CONFIG_DEVTMPFS_MOUNT
+            CONFIG_CPU_FREQ_GOV_SCHEDUTIL
             CONFIG_ARM64_VA_BITS_39
             CONFIG_VIDEO_DEV
             CONFIG_VIDEO_V4L2
@@ -331,7 +333,6 @@ jobs:
             CONFIG_CFS_BANDWIDTH
             CONFIG_CGROUP_PIDS
             CONFIG_CGROUP_DEVICE
-            CONFIG_DEVTMPFS_MOUNT
             CONFIG_BRIDGE_NETFILTER
             CONFIG_BLK_DEV_SR
             CONFIG_CDROM
@@ -529,7 +530,12 @@ jobs:
             exit 1
           fi
 
-          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" Image
+          gzip -9 -n -c "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" > Image.gz
+          test ! -e Image
+          raw="$(sha256sum "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" | cut -d' ' -f1)"
+          gz="$(gzip -dc Image.gz | sha256sum | cut -d' ' -f1)"
+          [[ "$raw" == "$gz" ]] || { echo "ERROR: Image.gz does not round-trip"; exit 1; }
+          echo "kernel payload: Image.gz $(stat -c%s Image.gz) bytes (raw $raw)"
           mkdir -p scripts
           cp "$GITHUB_WORKSPACE/scripts/satetsu_shigure_tune.sh" scripts/
 
