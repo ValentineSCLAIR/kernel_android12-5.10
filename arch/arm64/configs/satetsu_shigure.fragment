@@ -4,6 +4,12 @@
 CONFIG_LOCALVERSION="-android12-9-Satetsu-Shigure"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_MODVERSIONS=y
+CONFIG_MODULE_FORCE_LOAD=y
+CONFIG_MODULE_FORCE_UNLOAD=y
+
+# Match the 5.10.274 ThinLTO configuration.
+# CONFIG_LTO_CLANG_FULL is not set
+CONFIG_LTO_CLANG_THIN=y
 
 # Match the 5.10.274 boot cmdline exactly (no noirqdebug).
 CONFIG_CMDLINE="stack_depot_disable=on kasan.stacktrace=off kvm-arm.mode=protected cgroup_disable=pressure cgroup.memory=nokmem"
@@ -74,6 +80,7 @@ CONFIG_DEVTMPFS_MOUNT=y
 CONFIG_TMPFS_XATTR=y
 CONFIG_TMPFS_POSIX_ACL=y
 CONFIG_OVERLAY_FS=y
+# CONFIG_FUSE_BPF is not set
 CONFIG_BRIDGE=y
 # CONFIG_BRIDGE_NETFILTER is not set
 CONFIG_MACVLAN=y
@@ -116,6 +123,7 @@ CONFIG_IP_NF_TARGET_TTL=y
 CONFIG_IP6_NF_TARGET_HL=y
 CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
 CONFIG_RCU_FAST_NO_HZ=y
+# CONFIG_RCU_LAZY is not set
 
 # Match the 5.10.274 default CPUFreq governor.
 CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
