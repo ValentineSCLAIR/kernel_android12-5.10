@@ -48,17 +48,23 @@ jobs:
           echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/clang/bin/clang" --version
 
-      - name: Integrate KernelSU-Next next-susfs
+      - name: Integrate KernelSU-Next dev-susfs
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/KernelSU-Next"
-          git clone --depth=1 --branch next-susfs \
+          git clone --branch dev-susfs \
             https://github.com/pershoot/KernelSU-Next.git \
             "$RUNNER_TEMP/KernelSU-Next"
-          git -C "$RUNNER_TEMP/KernelSU-Next" fetch --depth=1 origin \
-            bfc9d1805b653b44151bebfea79592a8da4c3017
-          git -C "$RUNNER_TEMP/KernelSU-Next" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/KernelSU-Next" checkout -B dev-susfs \
+            980cce072b9f62406de0779b30b9632e8e0fcd25
+          test "$(git -C "$RUNNER_TEMP/KernelSU-Next" rev-parse HEAD)" = \
+            "980cce072b9f62406de0779b30b9632e8e0fcd25"
           git -C "$RUNNER_TEMP/KernelSU-Next" log -1 --oneline
+
+          ksun_count=$(git -C "$RUNNER_TEMP/KernelSU-Next" rev-list --count \
+            "$(git -C "$RUNNER_TEMP/KernelSU-Next" merge-base HEAD refs/remotes/origin/dev)")
+          echo "KernelSU-Next expected version: $((30000 + ksun_count))"
+          echo "KernelSU-Next expected tag: $(git -C "$RUNNER_TEMP/KernelSU-Next" describe --tags --abbrev=0)"
 
           ln -sfn "$RUNNER_TEMP/KernelSU-Next/kernel" drivers/kernelsu
           grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
@@ -75,7 +81,9 @@ jobs:
             https://gitlab.com/simonpunk/susfs4ksu.git \
             "$RUNNER_TEMP/susfs4ksu"
           git -C "$RUNNER_TEMP/susfs4ksu" checkout --detach \
-            2c0f974474e0c8fbcc85cd9a496d3152f42676ba
+            b171b24ba026cd9e66f7f99b7ea4852d1bf9c916
+          test "$(git -C "$RUNNER_TEMP/susfs4ksu" rev-parse HEAD)" = \
+            "b171b24ba026cd9e66f7f99b7ea4852d1bf9c916"
           git -C "$RUNNER_TEMP/susfs4ksu" log -1 --oneline
 
           cp "$RUNNER_TEMP/susfs4ksu/kernel_patches/fs/"* fs/
@@ -290,7 +298,9 @@ jobs:
 
           required="
             CONFIG_KSU
+            CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED
             CONFIG_KSU_SUSFS
+            CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
             CONFIG_NTSYNC
             CONFIG_TRANSPARENT_HUGEPAGE
             CONFIG_TRANSPARENT_HUGEPAGE_MADVISE
@@ -474,11 +484,50 @@ jobs:
             "$RUNNER_TEMP/AnyKernel3"
           cd "$RUNNER_TEMP/AnyKernel3"
 
-          sed -i 's|^BLOCK=.*|BLOCK=boot;|' anykernel.sh
-          sed -i 's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=1;|' anykernel.sh
-          sed -i 's|^do\.devicecheck=.*|do.devicecheck=0;|' anykernel.sh
-          sed -i 's|^kernel\.string=.*|kernel.string=Satetsu-Shigure 5.10.275 by hiruko-puppetmaster|' anykernel.sh
-          grep -n '^BLOCK=\|^IS_SLOT_DEVICE=\|^do\.devicecheck=\|^kernel\.string=' anykernel.sh
+          # GKI 2.0 layout: boot carries the kernel only; init_boot/vendor_boot
+          # keep the first-stage and recovery ramdisks untouched.
+          rm -rf ramdisk patch modules
+
+          cat > anykernel.sh <<'EOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=Satetsu-Shigure 5.10.275 by hiruko-puppetmaster
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          ### AnyKernel install
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
+          . tools/ak3-core.sh;
+
+          # boot install (GKI 2.0 kernel-only swap: preserves boot v4 header & vendor_boot recovery ramdisk)
+          split_boot;
+          flash_boot;
+          ## end boot install
+          EOF
+
+          grep -nE '^(BLOCK|IS_SLOT_DEVICE|RAMDISK_COMPRESSION|PATCH_VBMETA_FLAG)=' anykernel.sh
+          grep -q '^split_boot;$' anykernel.sh
+          grep -q '^flash_boot;$' anykernel.sh
+          if grep -qE '^(dump_boot|write_boot);' anykernel.sh; then
+            echo "ERROR: dump_boot/write_boot must not be used for GKI 2.0 kernel-only boot packaging"
+            exit 1
+          fi
 
           cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" Image
           mkdir -p scripts
